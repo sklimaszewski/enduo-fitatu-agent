@@ -150,9 +150,58 @@ def test_the_day_is_the_athletes(store: Store, lines: list[str]) -> None:
     enduo, fitatu = FakeEnduo(), FakeFitatu()
     enduo.days = [target(day="2026-11-16")]
 
-    late = TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=datetime(2026, 11, 15, 23, 30, tzinfo=UTC))
-    assert sync_targets(store, fitatu, enduo, late) == "set"
+    early = TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=datetime(2026, 11, 16, 0, 30, tzinfo=UTC))
+    assert sync_targets(store, fitatu, enduo, early) == "set"
     assert enduo.asked == [{"date_from": "2026-11-16", "date_to": "2026-11-16"}]
+
+
+def test_the_goal_waits_while_fitatu_in_utc_is_still_on_the_day_before(store: Store, lines: list[str]) -> None:
+    """Fitatu counts its days in UTC: sent at 00:03 in Warsaw, a goal replaced the one of the day before (2026-12-02)."""
+    enduo, fitatu = FakeEnduo(), FakeFitatu()
+    enduo.days = [target(day="2026-12-02")]
+
+    midnight = TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=datetime(2026, 12, 1, 23, 3, tzinfo=UTC))
+    assert sync_targets(store, fitatu, enduo, midnight) == "waiting"
+    assert fitatu.calls == []
+    assert store.targets().applied is None
+    assert lines == [], "the service waits without a word every pass"
+
+    asked = TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=midnight.now, say_waiting=lines.append)
+    assert sync_targets(store, fitatu, enduo, asked) == "waiting"
+    assert lines[-1].startswith("Fitatu counts the days in UTC, where it is not 2026-12-02 yet")
+
+    later = TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=datetime(2026, 12, 2, 0, 1, tzinfo=UTC))
+    assert sync_targets(store, fitatu, enduo, later) == "set"
+    assert store.targets().day == "2026-12-02"
+
+
+def test_west_of_utc_the_goal_waits_once_utc_has_moved_on(store: Store, lines: list[str]) -> None:
+    enduo, fitatu = FakeEnduo(), FakeFitatu()
+    enduo.days = [target(day="2026-12-01")]
+
+    evening = TargetOptions(timezone="America/New_York", log=lines.append, now=datetime(2026, 12, 2, 1, tzinfo=UTC))
+    assert sync_targets(store, fitatu, enduo, evening) == "waiting", "20:00 in New York is already 2026-12-02 for Fitatu"
+    assert fitatu.calls == []
+
+    morning = TargetOptions(timezone="America/New_York", log=lines.append, now=datetime(2026, 12, 1, 12, tzinfo=UTC))
+    assert sync_targets(store, fitatu, enduo, morning) == "set"
+
+
+def test_the_goal_of_the_account_comes_back_on_fitatus_day_too(store: Store, options: TargetOptions, lines: list[str]) -> None:
+    enduo, fitatu = FakeEnduo(), FakeFitatu()
+    enduo.days = [target()]
+    sync_targets(store, fitatu, enduo, options)
+
+    enduo.days = []
+    night = TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=datetime(2026, 11, 15, 23, 30, tzinfo=UTC))
+    assert sync_targets(store, fitatu, enduo, night) == "waiting"
+    assert len(fitatu.calls) == 1
+
+    assert restore(store, fitatu, lines.append, timezone="Europe/Warsaw", now=night.now) is False
+    assert len(fitatu.calls) == 1
+    assert lines[-1] == "Run `enduo-fitatu targets --restore` again then."
+    assert restore(store, fitatu, lines.append, timezone="Europe/Warsaw", now=NOW) is True
+    assert fitatu.calls[-1] == {"automatic": True}
 
 
 def test_changes_nothing_in_a_dry_run(store: Store, options: TargetOptions, lines: list[str]) -> None:

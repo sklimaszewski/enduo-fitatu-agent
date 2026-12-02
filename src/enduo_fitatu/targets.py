@@ -4,6 +4,10 @@ Fitatu keeps its goals per day, but a change applies from today on: there is no 
 So every pass sets today's goal when Enduo's target of today differs from what this agent set last; the days that
 pass keep the goal they had, and the history in Fitatu ends up with the target of each day.
 
+Fitatu's "today" is the day in UTC, not in the account's time zone (checked live 2026-12-02: a change sent at 00:03 in
+Warsaw, 23:03 UTC, replaced the goal of the day before and showed from the day after). So a goal is sent only while
+the day is the same in UTC and in the athlete's time zone (``same_day``); in Warsaw, from 01:00 (02:00 in summer).
+
 Before the first change the goal of the account is kept (fitatu-api's ``previous``). It is put back when Enduo has no
 target for the day any more (the calorie window ended) and by ``enduo-fitatu targets --restore``.
 """
@@ -86,12 +90,26 @@ def describe(goal: dict[str, Any], result: dict[str, Any] | None = None) -> str:
     return ", ".join(parts)
 
 
+def same_day(timezone: str, now: datetime | None = None) -> bool:
+    """Whether today in ``timezone`` is today for Fitatu too, which counts the days in UTC: only then a change lands
+    on the athlete's today, and not on the day before or after."""
+    return today(timezone, now) == today("UTC", now)
+
+
+def _waiting(day: str, log: Callable[[str], None] | None) -> str:
+    if log is not None:
+        log(f"Fitatu counts the days in UTC, where it is not {day} yet (or any more): the goal waits until it is.")
+    return "waiting"
+
+
 @dataclass
 class TargetOptions:
     timezone: str
     log: Callable[[str], None]
     dry_run: bool = False
     now: datetime | None = None
+    #: Where to say that the goal waits for the day in UTC (the command); the service says nothing.
+    say_waiting: Callable[[str], None] | None = None
 
 
 def _previous(result: dict[str, Any]) -> dict[str, Any]:
@@ -101,7 +119,9 @@ def _previous(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def sync_targets(store: Store, fitatu: GoalSetter, enduo: ToolCaller, options: TargetOptions) -> str:
-    """Sets today's goal in Fitatu from Enduo when it changed. Returns what happened: set, unchanged, restored, none."""
+    """Sets today's goal in Fitatu from Enduo when it changed. Returns what happened: set, unchanged, restored, none,
+    or waiting (the day in UTC is another: the change would land on the wrong day, ``same_day``). The service waits
+    without a word; the command and a dry run say why."""
     day = today(options.timezone, options.now)
     answer = enduo.call_tool("nutrition_targets_get", {"date_from": day, "date_to": day})
     days = answer.get("days") if isinstance(answer, dict) else None
@@ -114,6 +134,8 @@ def sync_targets(store: Store, fitatu: GoalSetter, enduo: ToolCaller, options: T
         if state.applied is None:
             return "none"
         original = state.original or {"automatic": True}
+        if not same_day(options.timezone, options.now):
+            return _waiting(day, options.say_waiting)
         if options.dry_run:
             options.log(f"Would put Fitatu's own goal back ({json.dumps(original)}): Enduo has no target for {day}.")
             return "restored"
@@ -125,6 +147,8 @@ def sync_targets(store: Store, fitatu: GoalSetter, enduo: ToolCaller, options: T
     if goal == state.applied:
         return "unchanged"
     source = f" ({target.get('day_type')}, {target.get('target_source')})" if target and target.get("day_type") else ""
+    if not same_day(options.timezone, options.now):
+        return _waiting(day, options.say_waiting)
     if options.dry_run:
         options.log(f"Would set the goal in Fitatu from {day} on{source}: {describe(goal)}.")
         return "set"
@@ -146,7 +170,14 @@ def sync_targets(store: Store, fitatu: GoalSetter, enduo: ToolCaller, options: T
     return "set"
 
 
-def restore(store: Store, fitatu: GoalSetter, log: Callable[[str], None], dry_run: bool = False) -> bool:
+def restore(
+    store: Store,
+    fitatu: GoalSetter,
+    log: Callable[[str], None],
+    dry_run: bool = False,
+    timezone: str = "UTC",
+    now: datetime | None = None,
+) -> bool:
     """Puts back the goal the account had before this agent first set one (`enduo-fitatu targets --restore`)."""
     account = fitatu.account()
     state = store.targets_for(account, log, dry_run=dry_run)
@@ -154,6 +185,10 @@ def restore(store: Store, fitatu: GoalSetter, log: Callable[[str], None], dry_ru
         log("Nothing to put back: this agent has not set a goal in Fitatu.")
         return False
     original = state.original or {"automatic": True}
+    if not same_day(timezone, now):
+        _waiting(today(timezone, now), log)
+        log("Run `enduo-fitatu targets --restore` again then.")
+        return False
     if dry_run:
         log(f"Would put Fitatu's own goal back: {json.dumps(original)}.")
         return True

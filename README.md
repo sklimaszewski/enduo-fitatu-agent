@@ -136,9 +136,12 @@ energy, protein, carbohydrate and fat your coach set for the day, its kind of da
 they differ from what the agent set last, sets them as the goal in Fitatu.
 
 - **From today on.** Fitatu keeps a goal per day, but a change applies from today on and the goal of a coming day
-  cannot be set ahead. So the goal changes on the first pass after midnight (in the time zone of your days), and later
-  in the day when your coach changes the target. Past days keep the goal they had, so Fitatu's history shows the
-  target of each day. Tomorrow's page in Fitatu shows today's goal until tomorrow comes.
+  cannot be set ahead. So the goal changes on the first pass of the day, and later in the day when your coach changes
+  the target. Past days keep the goal they had, so Fitatu's history shows the target of each day. Tomorrow's page in
+  Fitatu shows today's goal until tomorrow comes.
+- **Fitatu's day is the day in UTC.** A change lands on the day it is in UTC, not in the time zone of your days, so
+  the agent sends it only while the two are the same day: in Warsaw from 01:00 (02:00 in summer), west of UTC until
+  UTC midnight (19:00 in New York in winter). Sent earlier, it would replace the goal of the day before.
 - **Whole percent.** Fitatu takes the energy and a split of it in whole percent, and works the grams out of them.
   Protein and fat keep Enduo's grams as closely as whole percent allow (within half a percent of the energy: 3 g of
   protein at 2400 kcal); carbohydrate takes the rest of the energy, so when Enduo's macros do not add up to its energy

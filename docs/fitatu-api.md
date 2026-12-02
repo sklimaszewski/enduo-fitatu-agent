@@ -92,10 +92,14 @@ goal:
 ```
 
 `PATCH /users/{userId}/settings-new` (`{"userId", "updatedAt": null, "userDietSettings": {…}}`) changes it **from today
-on**: earlier days keep theirs, and the body carries no day, so a coming day cannot be set ahead. Fitatu refuses a part
-of `userDietSettings` (the whole object goes back with the changes), and checks the grams against the percentages
-within 1 g. `manualEnergyTarget: false` goes back to the goal Fitatu works out itself. A free account takes a manual
-goal and split too (fitatu-api, checked live 2026-10-15).
+on**: earlier days keep theirs, and the body carries no day, so a coming day cannot be set ahead. "Today" is the day
+in **UTC**, not in the account's `timezone`: a change sent at 00:03 in Warsaw (23:03 UTC) replaced the goal of the
+day before, and the app showed it only from the day after (checked live 2026-12-02). The settings of a day carry
+`date`, when the version in effect began. The agent sends a goal only while the day in UTC is the athlete's day.
+
+Fitatu refuses a part of `userDietSettings` (the whole object goes back with the changes), and checks the grams
+against the percentages within 1 g. `manualEnergyTarget: false` goes back to the goal Fitatu works out itself. A free
+account takes a manual goal and split too (fitatu-api, checked live 2026-10-15).
 
 The agent does not build that body: fitatu-api's `set_targets` tool does (energy, whole percent summing to 100, the
 grams from them), reads the settings back and answers `previous`, the arguments that put back what it changed

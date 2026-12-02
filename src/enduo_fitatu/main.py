@@ -321,13 +321,13 @@ def targets_now(config: Config, store: Store, args: argparse.Namespace) -> int:
         raise SetupError("Not signed in to Fitatu: run `enduo-fitatu setup`.")
     try:
         if args.restore:
-            restore(store, fitatu, log, dry_run=args.dry_run)
+            restore(store, fitatu, log, dry_run=args.dry_run, timezone=timezone_of(config, fitatu))
             return 0
         token = enduo_token(store)
         if token is None:
             raise SetupError("Not signed in to Enduo: run `enduo-fitatu setup`.")
         enduo = Enduo(config, token)
-        options = TargetOptions(timezone=timezone_of(config, fitatu, enduo), log=log, dry_run=args.dry_run)
+        options = TargetOptions(timezone=timezone_of(config, fitatu, enduo), log=log, dry_run=args.dry_run, say_waiting=log)
         outcome = sync_targets(store, fitatu, enduo, options)
         if outcome == "unchanged":
             log("The goal in Fitatu is already Enduo's target of today.")
