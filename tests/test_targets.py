@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +10,7 @@ from fitatu_api.agent import FitatuTools
 from enduo_fitatu.config import load_config
 from enduo_fitatu.fitatu import Fitatu
 from enduo_fitatu.store import Store
-from enduo_fitatu.targets import TargetOptions, restore, split, sync_targets, to_goal
+from enduo_fitatu.targets import TargetOptions, restore, shown, split, sync_targets, to_goal
 
 NOW = datetime(2026, 11, 15, 6, tzinfo=UTC)
 
@@ -42,25 +42,41 @@ class FakeEnduo:
 
 
 class FakeFitatu:
-    """set_targets as fitatu-api answers it: the goals now in effect and the arguments that put back the old ones."""
+    """set_targets as fitatu-api answers it: the goals now in effect and the arguments that put back the old ones.
+    ``goal`` is the goal of the account, which the app may change behind the agent's back."""
 
     def __init__(self) -> None:
         self.user = "1234567"
         self.goal: dict[str, Any] = {"automatic": True}
         self.calls: list[dict[str, Any]] = []
+        self.reads: list[str] = []
+        #: Fitatu takes the change but does not show it (its answer says ok: false).
+        self.ignores = False
 
     def account(self) -> str:
         return self.user
 
+    def targets(self, day: str) -> dict[str, Any]:
+        """get_targets: Fitatu's own goal is 3300 kcal, 20/30/50."""
+        self.reads.append(day)
+        goal = {"energy_kcal": 3300, "protein_pct": 20, "fat_pct": 30, "carbohydrate_pct": 50} | self.goal
+        return {
+            "date": day,
+            "energy": goal["energy_kcal"],
+            **{macro: {"grams": None, "percent": goal.get(f"{macro}_pct")} for macro in ("protein", "fat", "carbohydrate")},
+        }
+
     def set_targets(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self.calls.append(arguments)
-        previous, self.goal = self.goal, dict(arguments)
+        previous = self.goal
+        if not self.ignores:
+            self.goal = dict(arguments)
         kcal = arguments.get("energy_kcal", 2000)
         grams = {
             macro: round(kcal * arguments.get(f"{macro}_pct", 0) / 100 / per_g)
             for macro, per_g in (("protein", 4), ("fat", 9), ("carbohydrate", 4))
         }
-        return {"energy": kcal, **{macro: {"grams": g} for macro, g in grams.items()}, "previous": previous, "ok": True}
+        return {"energy": kcal, **{macro: {"grams": g} for macro, g in grams.items()}, "previous": previous, "ok": not self.ignores}
 
 
 @pytest.fixture
@@ -114,12 +130,77 @@ def test_sets_the_goal_of_today_once_and_again_only_when_enduo_changes_it(store:
     assert (state.original, state.day) == ({"automatic": True}, "2026-11-15")
 
     assert sync_targets(store, fitatu, enduo, options) == "unchanged"
-    assert len(fitatu.calls) == 1, "an unchanged target costs nothing in Fitatu"
+    assert len(fitatu.calls) == 1, "an unchanged target that Fitatu shows costs one read and no change in Fitatu"
+    assert fitatu.reads == ["2026-11-15"]
 
     enduo.days = [target(kcal_target=3000, carbs_g_target=420)]
     assert sync_targets(store, fitatu, enduo, options) == "set"
     assert fitatu.calls[-1]["energy_kcal"] == 3000
     assert store.targets().original == {"automatic": True}, "the account's own goal is kept from before the first change"
+
+
+def test_sets_the_goal_again_when_fitatu_no_longer_shows_it(store: Store, options: TargetOptions, lines: list[str]) -> None:
+    """Fitatu's app sent its own copy of the goal back (2800 kcal in Enduo, 3300 in Fitatu, 2026-12-09)."""
+    enduo, fitatu = FakeEnduo(), FakeFitatu()
+    enduo.days = [target(kcal_target=2800, carbs_g_target=350)]
+    assert sync_targets(store, fitatu, enduo, options) == "set"
+    applied = store.targets().applied
+
+    fitatu.goal = {"energy_kcal": 3300, "protein_pct": 20, "fat_pct": 30, "carbohydrate_pct": 50}
+    later = TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=NOW + timedelta(hours=3))
+    assert sync_targets(store, fitatu, enduo, later) == "set"
+    assert fitatu.calls[-1] == applied
+    assert lines[-1].startswith(
+        "Fitatu shows 3300 kcal for 2026-11-15, not the goal this agent set: setting it again. "
+        "Set the goal in Fitatu from 2026-11-15 on (quality, day_type): 2800 kcal"
+    )
+    assert sync_targets(store, fitatu, enduo, later) == "unchanged"
+    assert len(fitatu.calls) == 2
+
+    fitatu.goal = applied | {"protein_pct": 30, "carbohydrate_pct": 39}
+    evening = TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=NOW + timedelta(hours=8))
+    assert sync_targets(store, fitatu, enduo, evening) == "set", "a split changed by hand counts too"
+    assert len(fitatu.calls) == 3
+
+
+def test_a_goal_fitatu_does_not_show_is_sent_again_at_most_once_an_hour(store: Store, options: TargetOptions, lines: list[str]) -> None:
+    enduo, fitatu = FakeEnduo(), FakeFitatu()
+    fitatu.ignores = True
+    enduo.days = [target()]
+
+    assert sync_targets(store, fitatu, enduo, options) == "set"
+    assert lines[-1].endswith("Fitatu's answer does not show it; check the goal in the app.")
+    soon = TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=NOW + timedelta(minutes=55))
+    assert sync_targets(store, fitatu, enduo, soon) == "unchanged"
+    assert len(fitatu.calls) == 1, "not every pass"
+
+    hour = TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=NOW + timedelta(hours=1))
+    assert sync_targets(store, fitatu, enduo, hour) == "set"
+    assert len(fitatu.calls) == 2
+
+
+def test_fitatu_is_not_read_while_its_day_in_utc_is_another(store: Store, options: TargetOptions, lines: list[str]) -> None:
+    enduo, fitatu = FakeEnduo(), FakeFitatu()
+    enduo.days = [target(day="2026-11-16")]
+    sync_targets(store, fitatu, enduo, TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=datetime(2026, 11, 16, 6, tzinfo=UTC)))
+    fitatu.goal = {"automatic": True}
+
+    night = TargetOptions(timezone="Europe/Warsaw", log=lines.append, now=datetime(2026, 11, 16, 23, 30, tzinfo=UTC))
+    enduo.days = [target(day="2026-11-17")]
+    assert sync_targets(store, fitatu, enduo, night) == "unchanged", "a correction would land on the day before"
+    assert (fitatu.reads, len(fitatu.calls)) == ([], 1)
+
+
+def test_the_goal_fitatu_shows() -> None:
+    goal = {"energy_kcal": 2400, "protein_pct": 28, "fat_pct": 26, "carbohydrate_pct": 46}
+    current = {"energy": "2400.0", "protein": {"percent": 28}, "fat": {"percent": "26"}, "carbohydrate": {"percent": 46.0}}
+
+    assert shown(goal, current)
+    assert not shown(goal, current | {"energy": 3300})
+    assert not shown(goal, current | {"fat": {"percent": 27}})
+    assert not shown(goal, current | {"fat": None})
+    assert not shown(goal, {})
+    assert shown({"energy_kcal": 2400}, current | {"fat": None}), "a goal without a split leaves Fitatu's alone"
 
 
 def test_puts_the_accounts_own_goal_back_when_enduo_has_no_target_any_more(store: Store, options: TargetOptions, lines: list[str]) -> None:
@@ -277,5 +358,6 @@ def test_sets_the_goal_through_fitatu_api_and_puts_it_back() -> None:
     assert (result["energy"], result["protein"]["grams"], result["fat"]["grams"], result["carbohydrate"]["grams"]) == (2400, 168, 69, 276)
     assert (result["ok"], result["previous"]) == (True, {"automatic": True})
     assert fitatu.targets("2026-11-15")["energy"] == 2400
+    assert shown(goal, result) and shown(goal, fitatu.targets(FitatuTools(fitatu.client).get_today()["date"]))
 
     assert fitatu.set_targets(result["previous"])["automatic"] is True

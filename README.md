@@ -132,8 +132,8 @@ unit.
 ## Goal in Fitatu
 
 Off by default. With `TARGETS=on` every pass reads the targets of today from Enduo (`nutrition_targets_get`: the
-energy, protein, carbohydrate and fat your coach set for the day, its kind of day or the calorie window) and, when
-they differ from what the agent set last, sets them as the goal in Fitatu.
+energy, protein, carbohydrate and fat your coach set for the day, its kind of day or the calorie window) and the goal
+of today from Fitatu, and when the two differ, sets Enduo's as the goal in Fitatu.
 
 - **From today on.** Fitatu keeps a goal per day, but a change applies from today on and the goal of a coming day
   cannot be set ahead. So the goal changes on the first pass of the day, and later in the day when your coach changes
@@ -151,7 +151,12 @@ they differ from what the agent set last, sets them as the goal in Fitatu.
   automatic one, or the energy and split you set). It is put back from today on when Enduo has no target for the day
   any more (the calorie window ended), and by `enduo-fitatu targets --restore`. Turning `TARGETS` off leaves the last
   goal in place: run `targets --restore` for yours.
-- A goal you change by hand in Fitatu stays until Enduo's target changes.
+- **Kept in step.** Fitatu's apps send the whole goal back from the copy they hold when anything of the settings
+  changes, so a goal set by the agent can turn into an old one later in the day. Every pass compares the energy and the
+  split Fitatu shows for today with Enduo's target and sets it again when they differ; the log then says
+  `Fitatu shows 3300 kcal for <day>, not the goal this agent set: setting it again.` A goal you change by hand in
+  Fitatu is replaced the same way: turn `TARGETS` off to keep your own. A goal that Fitatu does not show right after it
+  was set is sent again at most once an hour.
 - `enduo-fitatu targets --dry-run` shows the goal it would set, without changing anything; `enduo-fitatu targets`
   sets it now.
 

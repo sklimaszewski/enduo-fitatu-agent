@@ -18,6 +18,7 @@ write is the daily goal, with `TARGETS=on` only (section 5).
 | every read | `FitatuApiClient.from_session("/data/fitatu-session.json")`: the session file, its tokens refreshed a minute before they end and once after a 401, and written back to the file |
 | a day | `client.planner.get_day(user_id, day)`: Fitatu's answer as it is (section 4) |
 | the account's days | `client.auth.app_timezone`, from the profile read at sign-in |
+| the goal Fitatu shows today (`TARGETS=on`) | `FitatuTools(client).get_targets(day)`: `energy` and `{grams, percent}` of each macro (section 5) |
 | the goal of today (`TARGETS=on`) | `FitatuTools(client).set_targets(energy_kcal=…, protein_pct=…, fat_pct=…, carbohydrate_pct=…)`, and `set_targets(**previous)` to put the account's goal back (section 5) |
 | errors | `FitatuAuthError` (the session is gone), `FitatuRateLimitError`, `FitatuConnectionError`, … ; retries of 429 and 5xx inside fitatu-api |
 
@@ -100,6 +101,10 @@ day before, and the app showed it only from the day after (checked live 2026-12-
 Fitatu refuses a part of `userDietSettings` (the whole object goes back with the changes), and checks the grams
 against the percentages within 1 g. `manualEnergyTarget: false` goes back to the goal Fitatu works out itself. A free
 account takes a manual goal and split too (fitatu-api, checked live 2026-10-15).
+
+Every pass with `TARGETS=on` reads the settings of today (fitatu-api's `get_targets`) and compares `energy` and the
+three percentages with Enduo's target: Fitatu's apps send the whole `userDietSettings` back from the copy they hold,
+so the goal of the day can change after the agent set it. While the day in UTC is another, nothing is read.
 
 The agent does not build that body: fitatu-api's `set_targets` tool does (energy, whole percent summing to 100, the
 grams from them), reads the settings back and answers `previous`, the arguments that put back what it changed

@@ -4,6 +4,11 @@ Fitatu keeps its goals per day, but a change applies from today on: there is no 
 So every pass sets today's goal when Enduo's target of today differs from what this agent set last; the days that
 pass keep the goal they had, and the history in Fitatu ends up with the target of each day.
 
+What this agent set last is not what Fitatu shows: Fitatu's apps send the whole of the goal back when anything of the
+settings changes, from the copy they hold, and a goal changed by hand stays too. So every pass also reads the goal of
+today from Fitatu and sets Enduo's again when they differ (``shown``); a goal that Fitatu does not show after it was
+set is sent again at most once an hour (``RETRY_SECONDS``).
+
 Fitatu's "today" is the day in UTC, not in the account's time zone (checked live 2026-12-02: a change sent at 00:03 in
 Warsaw, 23:03 UTC, replaced the goal of the day before and showed from the day after). So a goal is sent only while
 the day is the same in UTC and in the athlete's time zone (``same_day``); in Warsaw, from 01:00 (02:00 in summer).
@@ -17,7 +22,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from .mapping import num, today
@@ -28,11 +33,17 @@ from .sync import ToolCaller
 KCAL_PER_G = {"protein": 4, "fat": 9, "carbohydrate": 4}
 #: The macros of Fitatu and the target of each in Enduo's nutrition_targets_get.
 MACROS = {"protein": "protein_g_target", "fat": "fat_g_target", "carbohydrate": "carbs_g_target"}
+#: How long a goal that Fitatu does not show right after it was set waits before it is sent again.
+RETRY_SECONDS = 3600
 
 
 class GoalSetter(Protocol):
     def account(self) -> str:
         """The Fitatu account of the session: the goal on the volume is used only for the account it was set in."""
+        ...
+
+    def targets(self, day: str) -> dict[str, Any]:
+        """The goal in effect on a day, as fitatu-api's get_targets gives it."""
         ...
 
     def set_targets(self, arguments: dict[str, Any]) -> dict[str, Any]: ...
@@ -90,6 +101,28 @@ def describe(goal: dict[str, Any], result: dict[str, Any] | None = None) -> str:
     return ", ".join(parts)
 
 
+def shown(goal: dict[str, Any], current: dict[str, Any]) -> bool:
+    """Whether the goal Fitatu has (get_targets, or set_targets' answer) is ``goal``: its energy and, when the goal sets
+    them, the percent of each macro. Fitatu keeps whole kcal and whole percent; a value it does not give differs."""
+    energy = num(current.get("energy"))
+    if energy is None or round(energy) != goal["energy_kcal"]:
+        return False
+    for macro in KCAL_PER_G:
+        pct = goal.get(f"{macro}_pct")
+        if pct is None:
+            continue
+        macro_goal = current.get(macro)
+        value = num(macro_goal.get("percent")) if isinstance(macro_goal, dict) else None
+        if value is None or round(value) != pct:
+            return False
+    return True
+
+
+def _energy(current: dict[str, Any]) -> str:
+    energy = num(current.get("energy"))
+    return "no energy goal" if energy is None else f"{round(energy)} kcal"
+
+
 def same_day(timezone: str, now: datetime | None = None) -> bool:
     """Whether today in ``timezone`` is today for Fitatu too, which counts the days in UTC: only then a change lands
     on the athlete's today, and not on the day before or after."""
@@ -119,9 +152,9 @@ def _previous(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def sync_targets(store: Store, fitatu: GoalSetter, enduo: ToolCaller, options: TargetOptions) -> str:
-    """Sets today's goal in Fitatu from Enduo when it changed. Returns what happened: set, unchanged, restored, none,
-    or waiting (the day in UTC is another: the change would land on the wrong day, ``same_day``). The service waits
-    without a word; the command and a dry run say why."""
+    """Sets today's goal in Fitatu from Enduo when it changed, or when Fitatu no longer shows it. Returns what happened:
+    set, unchanged, restored, none, or waiting (the day in UTC is another: the change would land on the wrong day,
+    ``same_day``). The service waits without a word; the command and a dry run say why."""
     day = today(options.timezone, options.now)
     answer = enduo.call_tool("nutrition_targets_get", {"date_from": day, "date_to": day})
     days = answer.get("days") if isinstance(answer, dict) else None
@@ -144,13 +177,19 @@ def sync_targets(store: Store, fitatu: GoalSetter, enduo: ToolCaller, options: T
         options.log(f"No target in Enduo for {day}: Fitatu's own goal is back.")
         return "restored"
 
-    if goal == state.applied:
-        return "unchanged"
-    source = f" ({target.get('day_type')}, {target.get('target_source')})" if target and target.get("day_type") else ""
     if not same_day(options.timezone, options.now):
-        return _waiting(day, options.say_waiting)
+        return "unchanged" if goal == state.applied else _waiting(day, options.say_waiting)
+    again = ""
+    if goal == state.applied:
+        current = fitatu.targets(day)
+        if shown(goal, current):
+            return "unchanged"
+        if _set_recently(state, options.now):
+            return "unchanged"
+        again = f"Fitatu shows {_energy(current)} for {day}, not the goal this agent set: setting it again. "
+    source = f" ({target.get('day_type')}, {target.get('target_source')})" if target and target.get("day_type") else ""
     if options.dry_run:
-        options.log(f"Would set the goal in Fitatu from {day} on{source}: {describe(goal)}.")
+        options.log(f"{again}Would set the goal in Fitatu from {day} on{source}: {describe(goal)}.")
         return "set"
 
     result = fitatu.set_targets(goal)
@@ -160,14 +199,25 @@ def sync_targets(store: Store, fitatu: GoalSetter, enduo: ToolCaller, options: T
             original=state.original if state.original is not None else _previous(result),
             applied=goal,
             day=day,
-            applied_at=datetime.now(UTC).isoformat(timespec="seconds"),
+            applied_at=(options.now or datetime.now(UTC)).astimezone(UTC).isoformat(timespec="seconds"),
         )
     )
     options.log(
-        f"Set the goal in Fitatu from {day} on{source}: {describe(goal, result)}."
+        f"{again}Set the goal in Fitatu from {day} on{source}: {describe(goal, result)}."
         + ("" if result.get("ok", True) else " Fitatu's answer does not show it; check the goal in the app.")
     )
     return "set"
+
+
+def _set_recently(state: TargetsState, now: datetime | None) -> bool:
+    """Whether the goal was set less than RETRY_SECONDS ago: one that Fitatu does not show then is not sent every pass."""
+    try:
+        applied_at = datetime.fromisoformat(state.applied_at or "")
+    except ValueError:
+        return False
+    if applied_at.tzinfo is None:
+        applied_at = applied_at.replace(tzinfo=UTC)
+    return (now or datetime.now(UTC)) - applied_at < timedelta(seconds=RETRY_SECONDS)
 
 
 def restore(
